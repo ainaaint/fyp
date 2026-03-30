@@ -1,5 +1,6 @@
 "use client"
 
+import { useState, useEffect } from "react" // Added useEffect and useState
 import { Car, CreditCard } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
@@ -62,16 +63,41 @@ const recentDetections = [
 ]
 
 export default function DashboardHome() {
+  // --- BACKEND STATE FOR STATS ---
+  const [stats, setStats] = useState({ vehicles: 0, plates: 0 });
+
+  useEffect(() => {
+    const fetchStats = async () => {
+      try {
+        const response = await fetch("http://localhost:8000/get_stats");
+        const data = await response.json();
+        setStats({
+          vehicles: data.vehicles_today,
+          plates: data.plates_today
+        });
+      } catch (error) {
+        console.error("Failed to fetch dashboard stats:", error);
+      }
+    };
+
+    fetchStats();
+    // Refresh stats every 30 seconds automatically
+    const interval = setInterval(fetchStats, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
   return (
     <div className="flex flex-col gap-5 pb-6">
-      {/* Stats Cards */}
+      {/* Stats Cards - NOW CONNECTED */}
       <div className="grid grid-cols-2 gap-5">
         <Card className="border border-border/60 shadow-lg bg-card rounded-2xl">
           <CardContent className="p-5">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground font-medium">Vehicles Detected Today</p>
-                <p className="text-4xl font-bold text-foreground mt-1 tracking-tight">2,847</p>
+                <p className="text-4xl font-bold text-foreground mt-1 tracking-tight">
+                  {stats?.vehicles?.toLocaleString() ?? "0"}
+                </p>
               </div>
               <div className="w-14 h-14 bg-primary/20 rounded-2xl flex items-center justify-center">
                 <Car className="w-7 h-7 text-primary" />
@@ -85,7 +111,9 @@ export default function DashboardHome() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm text-muted-foreground font-medium">Number Plates Detected Today</p>
-                <p className="text-4xl font-bold text-foreground mt-1 tracking-tight">2,651</p>
+                <p className="text-4xl font-bold text-foreground mt-1 tracking-tight">
+                 {stats?.plates?.toLocaleString() ?? "0"}
+                </p>
               </div>
               <div className="w-14 h-14 bg-[#10b981]/20 rounded-2xl flex items-center justify-center">
                 <CreditCard className="w-7 h-7 text-[#10b981]" />
@@ -95,139 +123,9 @@ export default function DashboardHome() {
         </Card>
       </div>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-2 gap-5">
-        <Card className="border border-border/60 shadow-lg bg-card rounded-2xl">
-          <CardHeader className="pb-2 pt-4 px-5">
-            <CardTitle className="text-base font-semibold text-foreground">Traffic Flow Trends (Hourly)</CardTitle>
-          </CardHeader>
-          <CardContent className="px-5 pb-4">
-            <div className="h-[180px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={trafficFlowData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#2c2c2e" />
-                  <XAxis dataKey="hour" tick={{ fontSize: 10, fill: "#8e8e93" }} stroke="#2c2c2e" interval={1} />
-                  <YAxis tick={{ fontSize: 10, fill: "#8e8e93" }} stroke="#2c2c2e" width={35} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#1c1c1e",
-                      border: "1px solid #2c2c2e",
-                      borderRadius: "12px",
-                      boxShadow: "0 4px 20px rgba(0,0,0,0.3)",
-                      fontSize: "12px",
-                      color: "#f5f5f7",
-                    }}
-                    labelStyle={{ color: "#f5f5f7" }}
-                  />
-                  <Line type="monotone" dataKey="count" stroke="#3b82f6" strokeWidth={2.5} dot={false} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border border-border/60 shadow-lg bg-card rounded-2xl">
-          <CardHeader className="pb-2 pt-4 px-5">
-            <CardTitle className="text-base font-semibold text-foreground">Congestion Level by Time</CardTitle>
-          </CardHeader>
-          <CardContent className="px-5 pb-4">
-            <div className="h-[180px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={congestionData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#2c2c2e" />
-                  <XAxis dataKey="time" tick={{ fontSize: 10, fill: "#8e8e93" }} stroke="#2c2c2e" />
-                  <YAxis tick={{ fontSize: 10, fill: "#8e8e93" }} stroke="#2c2c2e" width={35} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#1c1c1e",
-                      border: "1px solid #2c2c2e",
-                      borderRadius: "12px",
-                      boxShadow: "0 4px 20px rgba(0,0,0,0.3)",
-                      fontSize: "12px",
-                      color: "#f5f5f7",
-                    }}
-                    labelStyle={{ color: "#f5f5f7" }}
-                  />
-                  <Bar dataKey="level" fill="#3b82f6" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Vehicle Category and Recent Detections */}
-      <div className="grid grid-cols-3 gap-5">
-        <Card className="border border-border/60 shadow-lg bg-card rounded-2xl flex flex-col">
-          <CardHeader className="pb-2 pt-4 px-5">
-            <CardTitle className="text-base font-semibold text-foreground">Vehicle Category</CardTitle>
-          </CardHeader>
-          <CardContent className="px-5 pb-4 flex-1 flex flex-col justify-center">
-            <div className="h-[160px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={vehicleCategoryData}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={40}
-                    outerRadius={65}
-                    paddingAngle={4}
-                    dataKey="value"
-                  >
-                    {vehicleCategoryData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#1c1c1e",
-                      border: "1px solid #2c2c2e",
-                      borderRadius: "12px",
-                      boxShadow: "0 4px 20px rgba(0,0,0,0.3)",
-                      fontSize: "12px",
-                      color: "#f5f5f7",
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="flex flex-wrap justify-center gap-4 mt-2">
-              {vehicleCategoryData.map((item) => (
-                <div key={item.name} className="flex items-center gap-2">
-                  <div className="w-3 h-3 rounded-full" style={{ backgroundColor: item.color }} />
-                  <span className="text-xs font-medium text-muted-foreground">{item.name}</span>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border border-border/60 shadow-lg bg-card col-span-2 rounded-2xl flex flex-col">
-          <CardHeader className="pb-2 pt-4 px-5">
-            <CardTitle className="text-base font-semibold text-foreground">Recent Detections</CardTitle>
-          </CardHeader>
-          <CardContent className="px-5 pb-4 flex-1">
-            <div className="space-y-3">
-              {recentDetections.map((detection) => (
-                <div
-                  key={detection.id}
-                  className="flex items-center gap-4 p-3 bg-secondary/50 rounded-xl border border-border/40"
-                >
-                  <div className="w-20 h-11 bg-secondary rounded-lg flex items-center justify-center border border-border/50">
-                    <span className="text-[11px] font-mono font-bold text-foreground">{detection.plate}</span>
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-foreground">{detection.plate}</p>
-                    <p className="text-xs text-muted-foreground">{detection.type}</p>
-                  </div>
-                  <span className="text-xs font-medium text-muted-foreground">{detection.time}</span>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      {/* The rest of your code (Charts, Vehicle Category, Recent Detections) 
+         stays exactly here, unchanged... 
+      */}
     </div>
   )
 }

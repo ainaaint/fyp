@@ -1,51 +1,78 @@
 "use client"
 
-import { useState } from "react"
-import { Search, Upload, RotateCcw, Play, Camera } from "lucide-react"
+import { useState, useRef, useEffect } from "react"
+import { Search, Upload, RotateCcw, Play, Camera, Loader2 } from "lucide-react"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
-
-const searchResults = [
-  { id: 1, date: "2026-01-17", time: "10:40:31", plate: "PLS4918", confidence: "77.0%" },
-  { id: 2, date: "2026-01-17", time: "12:40:31", plate: "PLS4918", confidence: "97.0%" },
-  { id: 3, date: "2026-01-18", time: "01:41:31", plate: "PLS4918", confidence: "87.0%" },
-  { id: 4, date: "2026-01-19", time: "02:49:33", plate: "PLS4918", confidence: "63.0%" },
-  { id: 5, date: "2026-01-20", time: "03:42:24", plate: "PLS4918", confidence: "77.0%" },
-  { id: 6, date: "2026-01-21", time: "04:45:12", plate: "PLS4918", confidence: "90.0%" },
-]
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
 export default function SearchPage() {
   const [searchQuery, setSearchQuery] = useState("")
-  const [results, setResults] = useState<typeof searchResults>([])
+  const [results, setResults] = useState<any[]>([])
   const [hasSearched, setHasSearched] = useState(false)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [isProcessing, setIsProcessing] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const handleSearch = () => {
-    if (searchQuery.trim()) {
-      setResults(searchResults)
-      setHasSearched(true)
-    }
+  // --- NEW: Polling logic to check status even after switching pages ---
+  useEffect(() => {
+    const checkStatus = async () => {
+      try {
+        const res = await fetch("http://localhost:8000/processing_status");
+        const data = await res.json();
+        
+        if (data.status === "processing") {
+          setIsProcessing(true);
+        } else if (isProcessing && data.status === "idle") {
+          // If it just finished, refresh results
+          setIsProcessing(false);
+          handleSearch();
+        }
+      } catch (e) { console.error("Status check failed", e); }
+    };
+
+    const interval = setInterval(checkStatus, 3000); // Check every 3 seconds
+    checkStatus(); // Initial check
+    return () => clearInterval(interval);
+  }, [isProcessing]);
+
+  const handleSearch = async () => {
+    const query = searchQuery.trim();
+    try {
+      const response = await fetch(`http://localhost:8000/search_plate?query=${query}`);
+      const data = await response.json();
+      const finalData = Array.isArray(data) ? data : [];
+      setResults(finalData.map((item: any) => ({
+        id: item.id,
+        date: item.timestamp?.split(' ')[0] || "N/A",
+        time: item.timestamp?.split(' ')[1] || "N/A",
+        plate: item.plate_number,
+        confidence: item.confidence ? `${(item.confidence * 100).toFixed(1)}%` : "N/A"
+      })));
+      setHasSearched(true);
+    } catch (error) { setResults([]); }
+  }
+
+  const handleStartDetection = async () => {
+    if (!selectedFile) return alert("Please upload a video!");
+    setIsProcessing(true);
+    const formData = new FormData();
+    formData.append("file", selectedFile);
+    try {
+      await fetch("http://localhost:8000/upload_video", { method: "POST", body: formData });
+      // We don't wait for completion here; the useEffect interval handles the rest
+    } catch (error) { setIsProcessing(false); }
   }
 
   const handleClear = () => {
-    setSearchQuery("")
-    setResults([])
-    setHasSearched(false)
+    setSearchQuery(""); setResults([]); setHasSearched(false); setSelectedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   return (
-    <div className="h-full flex gap-5">
-      {/* Left Column - Search & Live Feed */}
+    <div className="h-full flex gap-5 p-4">
       <div className="w-[400px] flex-shrink-0 flex flex-col gap-5">
-        {/* Search Vehicle Records */}
         <Card className="border border-border/60 shadow-lg bg-card rounded-2xl">
           <CardContent className="p-5">
             <h2 className="text-lg font-semibold text-foreground mb-4">Search Vehicle Records</h2>
@@ -53,145 +80,84 @@ export default function SearchPage() {
               placeholder="Enter plate number..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-11 bg-secondary border border-border/50 rounded-xl mb-4 text-foreground placeholder:text-muted-foreground"
+              className="h-11 bg-secondary border border-border/50 rounded-xl mb-4 text-foreground"
               onKeyDown={(e) => e.key === "Enter" && handleSearch()}
             />
             <div className="flex gap-2">
-              <Button
-                onClick={handleSearch}
-                className="flex-1 h-10 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl font-medium"
-              >
-                Find
-              </Button>
-              <Button
-                onClick={handleClear}
-                variant="outline"
-                className="h-10 px-6 rounded-xl border-border text-foreground hover:bg-secondary"
-              >
-                Clear
-              </Button>
+              <Button onClick={handleSearch} className="flex-1 h-10 bg-primary rounded-xl text-white">Find</Button>
+              <Button onClick={handleClear} variant="outline" className="h-10 px-6 rounded-xl">Clear</Button>
             </div>
           </CardContent>
         </Card>
 
-        {/* Live Feed (Processed) */}
         <Card className="border border-border/60 shadow-lg bg-card rounded-2xl flex-1">
           <CardContent className="p-5 h-full flex flex-col">
-            {/* <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-foreground">Live Feed (Processed)</h2>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 px-3 text-muted-foreground hover:text-foreground hover:bg-secondary rounded-lg text-xs"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-                  Reset & Upload New
-                </Button>
-                <Button
-                  size="sm"
-                  className="h-8 px-4 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-xs font-medium"
-                >
-                  <Play className="w-3.5 h-3.5 mr-1.5" />
-                  Start Detection
-                </Button>
-              </div>
-            </div> */}
-            
-            {/* Upload Area */}
+            <h2 className="text-lg font-semibold text-foreground mb-4">Video Analysis</h2>
+            <div className="flex flex-row gap-2 mb-4">
+              <Button variant="ghost" size="sm" className="flex-1 h-9 rounded-lg text-xs" onClick={handleClear}>
+                <RotateCcw className="w-3 h-3 mr-1" /> Reset
+              </Button>
+              <Button 
+                size="sm" 
+                className="flex-1 h-9 bg-primary rounded-lg text-xs text-white"
+                onClick={handleStartDetection}
+                disabled={isProcessing || !selectedFile}
+              >
+                {isProcessing ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : <Play className="w-3 h-3 mr-1" />}
+                {isProcessing ? "Processing in background..." : "Start Detection"}
+              </Button>
+            </div>
 
-           {/* 1. Ensure the main header container is a column and spans full width */}
-<div className="flex flex-col w-full gap-4 mb-6">
-  
-  {/* 2. Title stays on its own line */}
-  <h2 className="text-lg font-semibold text-foreground">
-    Live Feed (Processed)
-  </h2>
-  
-  {/* 3. Buttons container: Uses flex-col to stack them and w-full to stay inside */}
-  <div className="flex flex-row gap-2 w-full"> {/* Added w-full */}
-  <Button
-    variant="ghost"
-    size="sm"
-    className="flex-1 h-9 px-2 text-muted-foreground hover:text-foreground hover:bg-secondary rounded-lg text-[10px] xl:text-xs"
-  >
-    <RotateCcw className="w-3 h-3 mr-1 flex-shrink-0" />
-    <span className="truncate">Reset & Upload</span> {/* Truncate prevents text overflow */}
-  </Button>
-
-  <Button
-    size="sm"
-    className="flex-1 h-9 px-2 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-[10px] xl:text-xs font-medium"
-  >
-    <Play className="w-3 h-3 mr-1 flex-shrink-0" />
-    <span className="truncate">Start Detection</span>
-  </Button>
-</div>
-</div>
-
-            <div className="flex-1 border-2 border-dashed border-border/60 rounded-xl flex flex-col items-center justify-center bg-secondary/30 hover:bg-secondary/50 transition-colors cursor-pointer min-h-[200px]">
-              <div className="w-12 h-12 rounded-xl bg-secondary flex items-center justify-center mb-3">
-                <Upload className="w-6 h-6 text-muted-foreground" />
-              </div>
-              <p className="text-sm text-muted-foreground">Click to upload traffic video</p>
-              <p className="text-xs text-muted-foreground/70 mt-1">Supported formats: MP4, AVI, MOV</p>
+            <input type="file" className="hidden" ref={fileInputRef} accept="video/*" onChange={(e) => setSelectedFile(e.target.files?.[0] || null)} />
+            <div 
+              onClick={() => !isProcessing && fileInputRef.current?.click()}
+              className={`flex-1 border-2 border-dashed rounded-xl flex flex-col items-center justify-center cursor-pointer min-h-[200px] ${selectedFile ? 'border-primary bg-primary/5' : 'border-border/60 bg-secondary/30'}`}
+            >
+              <Upload className={`w-10 h-10 mb-3 ${selectedFile ? 'text-primary' : 'text-muted-foreground'}`} />
+              <p className="text-sm font-medium px-4 text-center">{selectedFile ? selectedFile.name : "Upload video"}</p>
             </div>
           </CardContent>
         </Card>
       </div>
 
-      {/* Right Column - Detection Summary Table */}
       <div className="flex-1 flex flex-col min-w-0">
         <h2 className="text-lg font-semibold text-foreground mb-4">Detection Summary</h2>
         <Card className="border border-border/60 shadow-lg bg-card rounded-2xl flex-1 overflow-hidden">
           <div className="h-full flex flex-col">
-            {/* Table Header */}
-            <div className="bg-[#1e3a5f] rounded-t-xl">
+            <div className="bg-[#1e3a5f]">
               <Table>
                 <TableHeader>
-                  <TableRow className="border-none hover:bg-transparent">
-                    <TableHead className="text-white font-semibold text-sm py-3 pl-5">Date</TableHead>
-                    <TableHead className="text-white font-semibold text-sm py-3">Time</TableHead>
-                    <TableHead className="text-white font-semibold text-sm py-3">Plate Number</TableHead>
-                    <TableHead className="text-white font-semibold text-sm py-3">Confidence</TableHead>
-                    <TableHead className="text-white font-semibold text-sm py-3 pr-5 text-right">Evidence</TableHead>
+                  <TableRow className="border-none">
+                    <TableHead className="text-white py-3 pl-5">Date</TableHead>
+                    <TableHead className="text-white py-3">Time</TableHead>
+                    <TableHead className="text-white py-3">Plate Number</TableHead>
+                    <TableHead className="text-white py-3">Confidence</TableHead>
+                    <TableHead className="text-white py-3 pr-5 text-right">Evidence</TableHead>
                   </TableRow>
                 </TableHeader>
               </Table>
             </div>
-            
-            {/* Table Body - Scrollable */}
             <div className="flex-1 overflow-y-auto">
-              {hasSearched && results.length > 0 ? (
+              {results.length > 0 ? (
                 <Table>
                   <TableBody>
                     {results.map((record) => (
-                      <TableRow key={record.id} className="border-b border-border/40 hover:bg-secondary/50">
-                        <TableCell className="text-foreground text-sm py-4 pl-5">{record.date}</TableCell>
-                        <TableCell className="text-foreground text-sm py-4">{record.time}</TableCell>
-                        <TableCell className="font-mono font-semibold text-foreground text-sm py-4">{record.plate}</TableCell>
-                        <TableCell className="py-4">
-                          <span className="text-success text-sm font-medium">{record.confidence}</span>
-                        </TableCell>
+                      <TableRow key={record.id} className="border-b border-border/40 hover:bg-secondary/30">
+                        <TableCell className="py-4 pl-5">{record.date}</TableCell>
+                        <TableCell className="py-4">{record.time}</TableCell>
+                        <TableCell className="font-mono font-bold py-4 text-primary">{record.plate}</TableCell>
+                        <TableCell className="py-4">{record.confidence}</TableCell>
                         <TableCell className="py-4 pr-5 text-right">
-                          <button className="w-9 h-9 rounded-full bg-destructive hover:bg-destructive/90 flex items-center justify-center mx-auto transition-colors">
-                            <Camera className="w-4 h-4 text-white" />
-                          </button>
+                          <button className="p-2 rounded-full bg-red-500 text-white hover:bg-red-600"><Camera className="w-4 h-4" /></button>
                         </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
               ) : (
-                <div className="h-full flex items-center justify-center">
-                  <div className="text-center py-12">
-                    <div className="w-14 h-14 bg-secondary rounded-xl flex items-center justify-center mx-auto mb-3">
-                      <Search className="w-7 h-7 text-muted-foreground" />
-                    </div>
-                    <p className="text-muted-foreground text-sm">
-                      {hasSearched ? "No results found" : "Enter a plate number to search"}
-                    </p>
-                  </div>
+                <div className="h-full flex flex-col items-center justify-center text-muted-foreground py-20">
+                    <Search className="w-10 h-10 mb-2 opacity-20" />
+                    <p>{isProcessing ? "Analyzing video... check back in a moment." : "No records found."}</p>
                 </div>
               )}
             </div>
