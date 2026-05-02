@@ -25,3 +25,49 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+---
+
+### 2. Prepare for the Push
+Now that your `.gitignore` is ready, follow these commands in your terminal to create the new branch and push your code:
+
+*   **Create and switch to the branch:**
+    *   `git checkout -b feature/easyocr-auth`
+    *   *(I named it this since you just integrated EasyOCR and are about to start Auth).*
+
+*   **Stage your changes:**
+    *   `git add .`
+
+*   **Commit the changes:**
+    *   `git commit -m "Integrated EasyOCR and prepared database structure for auth"`
+
+*   **Push to GitHub:**
+    *   `git push origin feature/easyocr-auth`
+
+---
+
+### 3. What to check on GitHub
+Once the push is complete:
+1.  Go to [https://github.com/ainaaint/fyp2-project](https://github.com/ainaaint/fyp2-project).
+2.  Click the **"Branch"** dropdown menu (it usually says `main`).
+3.  Select your new branch (`feature/easyocr-auth`) to verify your files are there.
+
+### A quick tip for your FYP
+Since you are working on a university project, keeping your `traffic_system.db` out of GitHub (via the `.gitignore`) is good practice. It ensures that your personal test data doesn't clutter the repository. However, it also means that if you clone the project on a different laptop, you'll need to run the `init_db()` function once to recreate the tables.
+
+Did theYour `.gitignore` is currently optimized for a **Next.js** project, but since your backend is in the same folder, you need to add a few Python-specific rules. If you don't, you'll end up pushing your entire `venv` folder (thousands of files) and your large AI model files to GitHub.
+
+### 1. Update your `.gitignore`
+Open your existing `.gitignore` and add these lines at the bottom:
+```text
+# python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# models and data
+*.pt
+*.db
+temp_*

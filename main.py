@@ -1,6 +1,7 @@
 import cv2
 import sqlite3
 import os
+import threading
 from datetime import datetime
 from fastapi import FastAPI, UploadFile, File, Query, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,23 +23,13 @@ DB_PATH = "traffic_system.db"
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS detections (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            plate_number TEXT,
-            confidence REAL,
-            timestamp TEXT
-        )
-    ''')
-    # New table to track if the system is busy
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS system_status (
-            id INTEGER PRIMARY KEY,
-            status TEXT,
-            last_count INTEGER
-        )
-    ''')
-    cursor.execute("INSERT OR IGNORE INTO system_status (id, status, last_count) VALUES (1, 'idle', 0)")
+    # Table for detections
+    cursor.execute('''CREATE TABLE IF NOT EXISTS detections 
+        (id INTEGER PRIMARY KEY AUTOINCREMENT, plate_number TEXT, confidence REAL, timestamp TEXT)''')
+    # Table to track background worker state
+    cursor.execute('''CREATE TABLE IF NOT EXISTS system_status 
+        (id INTEGER PRIMARY KEY, status TEXT)''')
+    cursor.execute("INSERT OR IGNORE INTO system_status (id, status) VALUES (1, 'idle')")
     conn.commit()
     conn.close()
 
@@ -47,18 +38,12 @@ init_db()
 model = YOLO("yolov8n.pt") 
 reader = easyocr.Reader(['en'])
 
-# --- Background Task for Processing ---
-def process_video_in_background(temp_path: str):
+def run_ocr_logic(temp_path: str):
+    """The actual background worker function"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     
-    # Set status to processing
-    cursor.execute("UPDATE system_status SET status = 'processing' WHERE id = 1")
-    conn.commit()
-
     cap = cv2.VideoCapture(temp_path)
-    found_count = 0
-    
     while cap.isOpened():
         ret, frame = cap.read()
         if not ret: break
@@ -69,33 +54,21 @@ def process_video_in_background(temp_path: str):
             for box in r.boxes:
                 x1, y1, x2, y2 = map(int, box.xyxy[0])
                 crop = frame[y1:y2, x1:x2]
-                ocr_results = reader.readtext(crop)
-                for (_, text, prob) in ocr_results:
+                ocr_res = reader.readtext(crop)
+                for (_, text, prob) in ocr_res:
                     clean_text = text.upper().replace(" ", "")
                     if len(clean_text) > 3:
-                        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        cursor.execute(
-                            "INSERT INTO detections (plate_number, confidence, timestamp) VALUES (?, ?, ?)",
-                            (clean_text, float(prob), timestamp)
-                        )
-                        found_count += 1
+                        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        cursor.execute("INSERT INTO detections (plate_number, confidence, timestamp) VALUES (?, ?, ?)",
+                                     (clean_text, float(prob), ts))
                         conn.commit()
     
-    # Finalize
-    cursor.execute("UPDATE system_status SET status = 'idle', last_count = ? WHERE id = 1", (found_count,))
+    # Work is done, set back to idle
+    cursor.execute("UPDATE system_status SET status = 'idle' WHERE id = 1")
     conn.commit()
     conn.close()
     cap.release()
     if os.path.exists(temp_path): os.remove(temp_path)
-
-@app.get("/processing_status")
-async def get_processing_status():
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT status, last_count FROM system_status WHERE id = 1")
-    row = cursor.fetchone()
-    conn.close()
-    return {"status": row[0], "total_found": row[1]}
 
 @app.post("/upload_video")
 async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
@@ -103,20 +76,49 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
     with open(temp_path, "wb") as buffer:
         buffer.write(await file.read())
     
-    # Start processing in background so the request returns immediately
-    background_tasks.add_task(process_video_in_background, temp_path)
-    return {"status": "started"}
+    # Update status to processing BEFORE starting background task
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE system_status SET status = 'processing' WHERE id = 1")
+    conn.commit()
+    conn.close()
+
+    background_tasks.add_task(run_ocr_logic, temp_path)
+    return {"status": "processing_started"}
+
+@app.get("/processing_status")
+async def get_status():
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT status FROM system_status WHERE id = 1")
+    status = cursor.fetchone()[0]
+    conn.close()
+    return {"status": status}
 
 @app.get("/search_plate")
 async def search_plate(query: str = Query(None)):
-    if not query: return []
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM detections WHERE plate_number LIKE ? ORDER BY timestamp DESC", (f"%{query.upper()}%",))
+    if query:
+        cursor.execute("SELECT * FROM detections WHERE plate_number LIKE ? ORDER BY id DESC", (f"%{query.upper()}%",))
+    else:
+        cursor.execute("SELECT * FROM detections ORDER BY id DESC LIMIT 50")
     rows = cursor.fetchall()
     conn.close()
     return [dict(row) for row in rows]
+
+@app.get("/get_stats")
+async def get_stats():
+    today = datetime.now().strftime("%Y-%m-%d")
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM detections WHERE timestamp LIKE ?", (f"{today}%",))
+    total = cursor.fetchone()[0] or 0
+    cursor.execute("SELECT COUNT(DISTINCT plate_number) FROM detections WHERE timestamp LIKE ?", (f"{today}%",))
+    unique = cursor.fetchone()[0] or 0
+    conn.close()
+    return {"vehicles_today": total, "plates_today": unique}
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
