@@ -265,6 +265,8 @@ app = FastAPI()
 background_tasks_running = False
 is_stream_ready = False
 
+PLATE_PATTERN = r'^[A-Z0-9]{3,7}$'
+
 # --- CORS SETTINGS ---
 app.add_middleware(
     CORSMiddleware,
@@ -290,7 +292,8 @@ model = YOLO("best.pt").to('cuda')
 reader = easyocr.Reader(['en'], gpu=True)
 
 # Paste your exact phone stream connection string verified in VLC earlier
-RTSP_URL = "rtsp://192.168.3.207:8554/stream"
+# Changed to 0 to use the local integrated built-in webcam hardware source
+WEBCAM_INDEX = 0
 
 # --- WEBSOCKET MANAGER ---
 class ConnectionManager:
@@ -403,22 +406,22 @@ def generate():
         time.sleep(0.1)       
 
 
-# --- NEW GENERATOR & ROUTE: Real-time Camera Stream ---
 def generate_live_camera():
     """
-    Captures directly from the iPhone RTSP link, running your exact custom YOLO 
-    model tracking, crop, and temporal voting pipeline from video_reader.py in real-time.
+    Captures directly from the webcam, running custom YOLO tracking, crop, 
+    temporal voting, database saving, and live WebSocket broadcasting.
     """
-    # Open the network hardware stream link
-    cap = cv2.VideoCapture(RTSP_URL)
+    cap = cv2.VideoCapture(WEBCAM_INDEX)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     
     if not cap.isOpened():
         print("❌ Error: Could not link to the live camera channel network link.")
         return
 
-    # In-memory track history matching your video_reader tracking logic
+    # In-memory track history matching your tracking logic
     active_live_memories = {}
+    # Track which IDs have already been committed to the database to prevent duplicate hammering
+    saved_tracks = set()
     frame_count = 0
 
     while True:
@@ -426,56 +429,94 @@ def generate_live_camera():
         if not success:
             break
         
-        # Performance trick: Flush out backlog packets from the network buffer to keep it real-time
         for _ in range(2):
             cap.grab()
 
         frame_count += 1
 
         try:
-            # --- INTEGRATE YOUR EXACT TRACKING METHOD ---
-            # This uses the custom model you loaded (model = YOLO("best.pt")) on your CUDA GPU
             results = model.track(frame, persist=True, tracker="botsort.yaml", stream=True, verbose=False)
             
             for r in results:
                 boxes = r.boxes
                 if boxes.id is not None:
                     track_ids = boxes.id.int().cpu().tolist()
+                    cls_ids = boxes.cls.int().cpu().tolist() if boxes.cls is not None else [0] * len(track_ids)
                     
-                    for box, track_id in zip(boxes, track_ids):
+                    for box, track_id, cls_id in zip(boxes, track_ids, cls_ids):
                         x1, y1, x2, y2 = map(int, box.xyxy[0])
                         h, w, _ = frame.shape
                         
-                        # Initialize tracking database for new objects seen by your phone camera
                         if track_id not in active_live_memories:
                             active_live_memories[track_id] = []
 
-                        # --- LIVE PERFORMANCE OPTIMIZATION ---
-                        # Only run EasyOCR every 3 frames per object to keep your live stream smooth (>= 25 FPS)
+                        # Run EasyOCR every 3 frames per object to keep stream performance smooth
                         if frame_count % 3 == 0:
-                            # Use your exact tighter OCR crop from video_reader
                             plate_crop = frame[max(0, y1-10):min(h, y2+10), max(0, x1-10):min(w, x2+10)]
                             
                             if plate_crop.size > 0:
-                                # Apply your exact image enhancement filters
                                 proc = cv2.resize(plate_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
                                 proc = cv2.cvtColor(proc, cv2.COLOR_BGR2GRAY)
                                 
-                                # OCR Character Detection
                                 ocr_results = reader.readtext(proc, allowlist='0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ')
                                 raw_text = "".join([res[1].replace(" ", "") for res in ocr_results if res[2] > 0.1])
                                 
-                                # Match regex and append to voting sequence
-                                if len(raw_text) >= 4 and re.match(PLATE_PATTERN, raw_text):
+                                # RELAXED MODIFICATION: Match standard longer plates up to 8 characters for validation
+                                if len(raw_text) >= 3 and re.match(r'^[A-Z0-9]{3,8}$', raw_text):
                                     active_live_memories[track_id].append(raw_text)
                         
-                        # --- TEMPORAL VOTING DISPLAY ---
-                        # Look up your historical records to render the most stable plate string on screen
+                        # --- TEMPORAL VOTING & DATABASE STORAGE ---
                         stable_text = ""
                         if active_live_memories.get(track_id) and len(active_live_memories[track_id]) > 0:
                             stable_text = Counter(active_live_memories[track_id]).most_common(1)[0][0]
                         
-                        # Render matching green bounding boxes and tracking IDs
+                        # MODIFIED CRITERIA: Lower to >= 1 for prompt database writing testing
+                        if stable_text and len(active_live_memories[track_id]) >= 1 and track_id not in saved_tracks:
+                            saved_tracks.add(track_id)
+                            
+                            vehicle_mapping = {0: "Car", 1: "Motorcycle", 2: "Truck", 3: "Bus"}
+                            v_type = vehicle_mapping.get(cls_id, "Car")
+                            
+                            img_filename = f"live_{uuid.uuid4().hex[:8]}.jpg"
+                            img_path = os.path.join(IMAGE_DIR, img_filename)
+                            
+                            vehicle_crop = frame[max(0, y1-30):min(h, y2+30), max(0, x1-30):min(w, x2+30)]
+                            if vehicle_crop.size > 0:
+                                cv2.imwrite(img_path, vehicle_crop)
+                            else:
+                                cv2.imwrite(img_path, frame)
+                                
+                            timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            
+                            try:
+                                conn = sqlite3.connect(DB_PATH)
+                                cursor = conn.cursor()
+                                cursor.execute(
+                                    "INSERT INTO detections (plate_number, vehicle_type, speed, confidence, timestamp, image_path) VALUES (?, ?, ?, ?, ?, ?)",
+                                    (stable_text, v_type, 50, 95.0, timestamp_str, img_filename)
+                                )
+                                conn.commit()
+                                last_row_id = cursor.lastrowid
+                                conn.close()
+                                
+                                # FIXED PAYLOAD STRUCT FIELDS: Match frontend keys expected in page.tsx layout mapping
+                                import asyncio
+                                ws_payload = {
+                                    "id": last_row_id,
+                                    "plate": stable_text,
+                                    "type": v_type,
+                                    "typeColor": "bg-green-500" if v_type == "Motorcycle" else "bg-orange-500" if v_type == "Truck" else "bg-cyan-500",
+                                    "speed": 50,
+                                    "confidence": 95,
+                                    "timestamp": timestamp_str.split(" ")[1],
+                                    "timeAgo": "Just Now",
+                                    "imageUrl": f"http://localhost:8001/static/detections/{img_filename}"
+                                }
+                                asyncio.run(manager.broadcast(ws_payload))
+                                print(f"💾 Saved and Broadcasted: {stable_text} ({v_type})")
+                            except Exception as db_err:
+                                print(f"❌ Database Insertion Error: {db_err}")
+
                         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
                         label = f"ID {track_id} {stable_text}".strip()
                         cv2.putText(frame, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
@@ -483,7 +524,6 @@ def generate_live_camera():
         except Exception as e:
             print(f"⚠️ Live Engine Error: {e}")
 
-        # Stream resizing adjustments matching your Next.js dashboard wrapper dimensions
         display_frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
         ret, buffer = cv2.imencode('.jpg', display_frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
         
