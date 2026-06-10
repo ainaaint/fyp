@@ -398,60 +398,64 @@ export default function HomePage() {
   })
 
   // Establish continuous real-time listeners upon UI layout build execution
-  useEffect(() => {
-    // 1. Fetch initial statistics and recent historic records on mount
-  // 1. Fetch initial statistics and recent historic records on mount
-const fetchInitialData = async () => {
-  try {
-    const statsRes = await fetch("http://localhost:8001/get_stats")
-    // CHANGED: Use statsRes.ok to verify the HTTP response instead of the typo property
-    const statsJson = statsRes.ok ? await statsRes.json() : { vehicles_today: 0, plates_today: 0 }
-    
-    const historyRes = await fetch("http://localhost:8001/search_plate")
-    const historyJson = await historyRes.json()
+useEffect(() => {
+    const fetchInitialData = async () => {
+      try {
+        const statsRes = await fetch("http://localhost:8001/get_stats")
+        const statsJson = statsRes.ok ? await statsRes.json() : { vehicles_today: 0, plates_today: 0 }
+        
+        const historyRes = await fetch("http://localhost:8001/search_plate")
+        const historyJson = await historyRes.json()
 
-    // Map backend naming to frontend keys
-    const mappedHistory = historyJson.map((item: any) => ({
-      id: item.id,
-      plate: item.plate_number,
-      type: item.vehicle_type || "Car",
-      typeColor: item.vehicle_type === "Motorcycle" ? "bg-green-500" : item.vehicle_type === "Truck" ? "bg-orange-500" : "bg-cyan-500",
-      speed: item.speed || 50,
-      confidence: item.confidence,
-      timestamp: item.timestamp ? item.timestamp.split(" ")[1] : "--:--:--",
-      timeAgo: "Logged",
-      imageUrl: item.image_url
-    }))
-    
-    setLiveDetections(mappedHistory)
-    setStatsData({
-      totalVehicles: statsJson.vehicles_today?.toLocaleString() || "0",
-      platesIdentified: statsJson.plates_today?.toLocaleString() || "0",
-      avgSpeed: "55 km/h",
-      objectClasses: "4"
-    })
-  } catch (err) {
-    console.error("Failed to load initial traffic dashboard telemetry metrics:", err)
-  }
-}
+        // Filter out any persistent vehicle tracking metadata from historical logs
+        const filteredHistory = historyJson.filter((item: any) => item.plate_number !== "VEHICLE_COUNTED")
+
+        const mappedHistory = filteredHistory.map((item: any) => ({
+          id: item.id,
+          plate: item.plate_number,
+          type: item.vehicle_type || "Car",
+          typeColor: item.vehicle_type === "Motorcycle" ? "bg-green-500" : item.vehicle_type === "Truck" ? "bg-orange-500" : "bg-cyan-500",
+          speed: item.speed || 50,
+          confidence: item.confidence,
+          timestamp: item.timestamp ? item.timestamp.split(" ")[1] : "--:--:--",
+          timeAgo: "Logged",
+          imageUrl: item.image_url
+        }))
+        
+        setLiveDetections(mappedHistory)
+        setStatsData({
+          totalVehicles: statsJson.vehicles_today?.toLocaleString() || "0",
+          platesIdentified: statsJson.plates_today?.toLocaleString() || "0",
+          avgSpeed: "55 km/h",
+          objectClasses: "4"
+        })
+      } catch (err) {
+        console.error("Failed to load initial traffic dashboard telemetry metrics:", err)
+      }
+    }
 
     fetchInitialData()
 
-    // 2. Open live data channel socket line straight into your running FastAPI engine core
     const ws = new WebSocket("ws://localhost:8001/ws/detections")
 
     ws.onmessage = (event) => {
       const incomingRecord = JSON.parse(event.data)
       
-      // Push new tracked vehicle straight to the top of the column display stack container instantly
-      setLiveDetections((prev) => [incomingRecord, ...prev])
-      
-      // Increment KPI panel state meters sequentially when a car crosses camera boundary gates
-      setStatsData((prev) => ({
-        ...prev,
-        totalVehicles: (parseInt(prev.totalVehicles.replace(/,/g, '')) + 1).toLocaleString(),
-        platesIdentified: (parseInt(prev.platesIdentified.replace(/,/g, '')) + 1).toLocaleString()
-      }))
+      // CRITICAL DIRECTIONAL ROUTING DETECTOR:
+      if (incomingRecord.event_type === "vehicle_counted") {
+        // Stream 1 Event: Updates the left counter panel metric only!
+        setStatsData((prev) => ({
+          ...prev,
+          totalVehicles: (parseInt(prev.totalVehicles.replace(/,/g, '')) + 1).toLocaleString()
+        }))
+      } else if (incomingRecord.event_type === "plate_identified") {
+        // Stream 2 Event: Updates BOTH the right-side layout card and middle counters!
+        setLiveDetections((prev) => [incomingRecord, ...prev])
+        setStatsData((prev) => ({
+          ...prev,
+          platesIdentified: (parseInt(prev.platesIdentified.replace(/,/g, '')) + 1).toLocaleString()
+        }))
+      }
     }
 
     ws.onerror = (error) => console.log("Dashboard WebSocket connection offline.")

@@ -241,7 +241,7 @@ import json
 import sqlite3
 import uvicorn
 import threading
-import time  # <-- Ensure time is imported cleanly for the loop delays
+import time
 from datetime import datetime
 from typing import List
 from fastapi import FastAPI, UploadFile, File, Query, BackgroundTasks, HTTPException, Body, WebSocket, WebSocketDisconnect
@@ -291,8 +291,6 @@ frame_queue = Queue(maxsize=1)
 model = YOLO("best.pt").to('cuda')
 reader = easyocr.Reader(['en'], gpu=True)
 
-# Paste your exact phone stream connection string verified in VLC earlier
-# Changed to 0 to use the local integrated built-in webcam hardware source
 WEBCAM_INDEX = 0
 
 # --- WEBSOCKET MANAGER ---
@@ -338,7 +336,6 @@ class ResetPasswordRequest(BaseModel):
 
 def run_engine_wrapper(temp_path: str):
     global background_tasks_running, is_stream_ready
-    """This triggers your month of work in video_reader.py"""
     try:
         process_video_background(temp_path, frame_queue, DB_PATH)
     except Exception as e:
@@ -374,7 +371,7 @@ async def request_reset(username: str):
     raise HTTPException(status_code=404, detail="Username not found")
 
 
-# --- ORIGINAL FILE FEED (Kept intact for uploaded videos) ---
+# --- ORIGINAL FILE FEED ---
 @app.get("/video_feed")
 async def video_feed():
     return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
@@ -403,14 +400,18 @@ def generate():
                 is_stream_ready = False
             break
     else:
-        time.sleep(0.1)       
+        time.sleep(0.1)      
 
 
 def generate_live_camera():
     """
-    Captures directly from the webcam, running custom YOLO tracking, crop, 
-    temporal voting, database saving, and live WebSocket broadcasting.
+    Parallel Two-Model Pipeline with Real-Time Counter Broadcasts:
+    - Stream 1: Sends an immediate payload strictly to update the "Total Vehicles" count.
+    - Stream 2: Sends an independent payload strictly for license plates on the right-side feed.
     """
+    vehicle_model = YOLO("yolov8n.pt").to('cuda')
+    plate_model = YOLO("best.pt").to('cuda')
+    
     cap = cv2.VideoCapture(WEBCAM_INDEX)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     
@@ -418,11 +419,12 @@ def generate_live_camera():
         print("❌ Error: Could not link to the live camera channel network link.")
         return
 
-    # In-memory track history matching your tracking logic
     active_live_memories = {}
-    # Track which IDs have already been committed to the database to prevent duplicate hammering
-    saved_tracks = set()
+    counted_tracks = set()     
+    reported_plates = set()    
     frame_count = 0
+
+    TARGET_VEHICLE_CLASSES = {2: "Car", 3: "Motorcycle", 5: "Bus", 7: "Truck"}
 
     while True:
         success, frame = cap.read()
@@ -433,79 +435,115 @@ def generate_live_camera():
             cap.grab()
 
         frame_count += 1
+        h, w, _ = frame.shape
+        timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+        # --- STREAM 1: PHYSICAL VEHICLE TRACKING (LEFT CARD METRIC ONLY) ---
         try:
-            results = model.track(frame, persist=True, tracker="botsort.yaml", stream=True, verbose=False)
-            
-            for r in results:
+            vehicle_results = vehicle_model.track(frame, persist=True, tracker="botsort.yaml", stream=True, verbose=False)
+            for r in vehicle_results:
                 boxes = r.boxes
                 if boxes.id is not None:
                     track_ids = boxes.id.int().cpu().tolist()
-                    cls_ids = boxes.cls.int().cpu().tolist() if boxes.cls is not None else [0] * len(track_ids)
+                    cls_ids = boxes.cls.int().cpu().tolist()
+                    xyxy_list = boxes.xyxy.int().cpu().tolist()
                     
-                    for box, track_id, cls_id in zip(boxes, track_ids, cls_ids):
-                        x1, y1, x2, y2 = map(int, box.xyxy[0])
-                        h, w, _ = frame.shape
-                        
-                        if track_id not in active_live_memories:
-                            active_live_memories[track_id] = []
-
-                        # Run EasyOCR every 3 frames per object to keep stream performance smooth
-                        if frame_count % 3 == 0:
-                            plate_crop = frame[max(0, y1-10):min(h, y2+10), max(0, x1-10):min(w, x2+10)]
+                    for vehicle_box, track_id, cls_id in zip(xyxy_list, track_ids, cls_ids):
+                        if cls_id not in TARGET_VEHICLE_CLASSES:
+                            continue
                             
+                        v_type = TARGET_VEHICLE_CLASSES[cls_id]
+                        vx1, vy1, vx2, vy2 = vehicle_box
+                        
+                        cv2.rectangle(frame, (vx1, vy1), (vx2, vy2), (255, 0, 0), 2)
+
+                        # BROADCAST COUNTER METRIC ONLY
+                        if track_id not in counted_tracks:
+                            counted_tracks.add(track_id)
+                            try:
+                                conn = sqlite3.connect(DB_PATH)
+                                cursor = conn.cursor()
+                                cursor.execute(
+                                    "INSERT INTO detections (track_id, plate_number, vehicle_type, speed, confidence, timestamp, image_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                    (track_id, "VEHICLE_COUNTED", v_type, 50, 0.0, timestamp_str, None)
+                                )
+                                conn.commit()
+                                conn.close()
+                                
+                                # CRITICAL: Send a clean structural metric payload that DOES NOT look like a license plate card
+                                import asyncio
+                                ws_counter_payload = {
+                                    "event_type": "vehicle_counted",
+                                    "track_id": track_id,
+                                    "type": v_type
+                                }
+                                asyncio.run(manager.broadcast(ws_counter_payload))
+                                print(f"🚗 Live Left Card Counter Alert Sent for Track ID: {track_id}")
+                            except Exception as db_err:
+                                print(f"❌ Counter DB Log Error: {db_err}")
+        except Exception as vehicle_err:
+            print(f"⚠️ Vehicle Tracking Stream Error: {vehicle_err}")
+
+        # --- STREAM 2: LICENSE PLATE TRACKING (RIGHT-SIDE CARD FEED ONLY) ---
+        try:
+            plate_results = plate_model.track(frame, persist=True, tracker="botsort.yaml", stream=True, verbose=False)
+            for pr in plate_results:
+                p_boxes = pr.boxes
+                if p_boxes.id is not None:
+                    p_track_ids = p_boxes.id.int().cpu().tolist()
+                    p_xyxy_list = p_boxes.xyxy.int().cpu().tolist()
+                    
+                    for plate_box, p_track_id in zip(p_xyxy_list, p_track_ids):
+                        px1, py1, px2, py2 = plate_box
+                        
+                        cv2.rectangle(frame, (px1, py1), (px2, py2), (0, 255, 0), 2)
+
+                        if p_track_id not in active_live_memories:
+                            active_live_memories[p_track_id] = []
+
+                        if frame_count % 3 == 0 and p_track_id not in reported_plates:
+                            plate_crop = frame[max(0, py1-5):min(h, py2+5), max(0, px1-5):min(w, px2+5)]
                             if plate_crop.size > 0:
                                 proc = cv2.resize(plate_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
                                 proc = cv2.cvtColor(proc, cv2.COLOR_BGR2GRAY)
-                                
                                 ocr_results = reader.readtext(proc, allowlist='0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ')
                                 raw_text = "".join([res[1].replace(" ", "") for res in ocr_results if res[2] > 0.1])
-                                
-                                # RELAXED MODIFICATION: Match standard longer plates up to 8 characters for validation
                                 if len(raw_text) >= 3 and re.match(r'^[A-Z0-9]{3,8}$', raw_text):
-                                    active_live_memories[track_id].append(raw_text)
-                        
-                        # --- TEMPORAL VOTING & DATABASE STORAGE ---
-                        stable_text = ""
-                        if active_live_memories.get(track_id) and len(active_live_memories[track_id]) > 0:
-                            stable_text = Counter(active_live_memories[track_id]).most_common(1)[0][0]
-                        
-                        # MODIFIED CRITERIA: Lower to >= 1 for prompt database writing testing
-                        if stable_text and len(active_live_memories[track_id]) >= 1 and track_id not in saved_tracks:
-                            saved_tracks.add(track_id)
-                            
-                            vehicle_mapping = {0: "Car", 1: "Motorcycle", 2: "Truck", 3: "Bus"}
-                            v_type = vehicle_mapping.get(cls_id, "Car")
+                                    active_live_memories[p_track_id].append(raw_text)
+
+                        if active_live_memories.get(p_track_id) and len(active_live_memories[p_track_id]) > 0 and p_track_id not in reported_plates:
+                            stable_text = Counter(active_live_memories[p_track_id]).most_common(1)[0][0]
+                            reported_plates.add(p_track_id)
                             
                             img_filename = f"live_{uuid.uuid4().hex[:8]}.jpg"
                             img_path = os.path.join(IMAGE_DIR, img_filename)
                             
-                            vehicle_crop = frame[max(0, y1-30):min(h, y2+30), max(0, x1-30):min(w, x2+30)]
-                            if vehicle_crop.size > 0:
-                                cv2.imwrite(img_path, vehicle_crop)
+                            plate_crop_save = frame[max(0, py1-10):min(h, py2+10), max(0, px1-10):min(w, px2+10)]
+                            if plate_crop_save.size > 0:
+                                cv2.imwrite(img_path, plate_crop_save)
                             else:
                                 cv2.imwrite(img_path, frame)
-                                
-                            timestamp_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                             
                             try:
                                 conn = sqlite3.connect(DB_PATH)
                                 cursor = conn.cursor()
                                 cursor.execute(
-                                    "INSERT INTO detections (plate_number, vehicle_type, speed, confidence, timestamp, image_path) VALUES (?, ?, ?, ?, ?, ?)",
-                                    (stable_text, v_type, 50, 95.0, timestamp_str, img_filename)
+                                    "INSERT INTO detections (track_id, plate_number, vehicle_type, speed, confidence, timestamp, image_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                    (p_track_id, stable_text, "Car", 50, 95.0, timestamp_str, img_filename)
                                 )
                                 conn.commit()
                                 last_row_id = cursor.lastrowid
                                 conn.close()
                                 
-                                # FIXED PAYLOAD STRUCT FIELDS: Match frontend keys expected in page.tsx layout mapping
+                                # Send a clean plate payload to the right side
                                 import asyncio
                                 ws_payload = {
+                                    "event_type": "plate_identified",
                                     "id": last_row_id,
+                                    "track_id": p_track_id,
                                     "plate": stable_text,
-                                    "type": v_type,
-                                    "typeColor": "bg-green-500" if v_type == "Motorcycle" else "bg-orange-500" if v_type == "Truck" else "bg-cyan-500",
+                                    "type": "Car",
+                                    "typeColor": "bg-cyan-500",
                                     "speed": 50,
                                     "confidence": 95,
                                     "timestamp": timestamp_str.split(" ")[1],
@@ -513,31 +551,46 @@ def generate_live_camera():
                                     "imageUrl": f"http://localhost:8001/static/detections/{img_filename}"
                                 }
                                 asyncio.run(manager.broadcast(ws_payload))
-                                print(f"💾 Saved and Broadcasted: {stable_text} ({v_type})")
+                                print(f"✅ Real Plate Card Pushed to Right-Side Feed Stack: {stable_text}")
                             except Exception as db_err:
-                                print(f"❌ Database Insertion Error: {db_err}")
+                                print(f"❌ Plate UI Feed Broadcast Error: {db_err}")
 
-                        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                        label = f"ID {track_id} {stable_text}".strip()
-                        cv2.putText(frame, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-                        
-        except Exception as e:
-            print(f"⚠️ Live Engine Error: {e}")
+                        current_plate = Counter(active_live_memories[p_track_id]).most_common(1)[0][0] if active_live_memories.get(p_track_id) else "SCANNING..."
+                        label = f"PLATE ID {p_track_id} [{current_plate}]"
+                        cv2.putText(frame, label, (px1, py1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+        except Exception as plate_err:
+            print(f"⚠️ Plate Tracking Stream Error: {plate_err}")
 
         display_frame = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
         ret, buffer = cv2.imencode('.jpg', display_frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        
         if not ret:
             continue
-            
         yield (b'--frame\r\n'
                b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
 
     cap.release()
 
+@app.get("/get_stats")
+def get_stats():
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    
+    # Total Vehicles Card
+    cursor.execute("SELECT COUNT(*) FROM detections WHERE plate_number = 'VEHICLE_COUNTED'")
+    total_vehicles = cursor.fetchone()[0]
+    
+    # Plates Identified Card
+    cursor.execute("SELECT COUNT(*) FROM detections WHERE plate_number != 'VEHICLE_COUNTED'")
+    plates_identified = cursor.fetchone()[0]
+    
+    conn.close()
+    return {
+        "vehicles_today": total_vehicles,
+        "plates_today": plates_identified
+    }
+
 @app.get("/live_camera_feed")
 async def live_camera_feed():
-    """Endpoint explicitly built for your Next.js Dashboard live camera display component."""
     return StreamingResponse(generate_live_camera(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
@@ -589,17 +642,6 @@ async def processing_status():
         "stream_ready": is_stream_ready 
     }
 
-@app.get("/get_stats")
-async def get_stats():
-    today = datetime.now().strftime("%Y-%m-%d")
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM detections WHERE timestamp LIKE ?", (f"{today}%",))
-    total = cursor.fetchone()[0] or 0
-    cursor.execute("SELECT COUNT(DISTINCT plate_number) FROM detections WHERE timestamp LIKE ?", (f"{today}%",))
-    unique = cursor.fetchone()[0] or 0
-    conn.close()
-    return {"vehicles_today": total, "plates_today": unique}
 
 # --- ADMIN ENDPOINTS ---
 @app.get("/admin/get_users")
