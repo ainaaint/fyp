@@ -162,38 +162,6 @@ useEffect(() => {
             </Button>
 
             <input type="file" hidden ref={fileInputRef} accept="video/*" onChange={handleFileChange} />
-            {/* <div 
-              onClick={() => !isProcessing && fileInputRef.current?.click()}
-              className="flex-1 border-2 border-dashed rounded-xl flex flex-col items-center justify-center cursor-pointer bg-secondary/30"
-            >
-              <Upload className="w-8 h-8 mb-2 text-muted-foreground" />
-              <p className="text-xs text-center px-2">{selectedFile ? selectedFile.name : "Select Video File"}</p>
-            </div> */}
-
-            {/* --- 2. NEW PRIORITY DISPLAY: Live Feed vs Thumbnail vs Empty --- */}
-            {/* <div 
-              onClick={() => !isProcessing && fileInputRef.current?.click()}
-              className="relative flex-1 border-2 border-dashed rounded-xl flex flex-col items-center justify-center cursor-pointer bg-secondary/30 overflow-hidden mb-4"
-            >
-              {isProcessing && streamUrl && !isBuffering ? (
-                /* SHOW LIVE FEED WITH BOXES 
-                <img src={streamUrl} alt="AI Feed" className="w-full h-full object-contain" />
-              ) : selectedFile ? (
-                /* SHOW THUMBNAIL PREVIEW 
-                <div className="relative w-full h-full">
-                  <video src={videoPreview || ""} className="w-full h-full object-cover opacity-40" />
-                  <div className="absolute inset-0 flex flex-col items-center justify-center">
-                    <p className="text-xs font-medium text-center px-2">{selectedFile.name}</p>
-                  </div>
-                </div>
-              ) : (
-                /* SHOW UPLOAD ICON 
-                <>
-                  <Upload className="w-8 h-8 mb-2 text-muted-foreground" />
-                  <p className="text-xs text-center px-2">Select Video File</p>
-                </>
-              )}
-            </div> */}
 
             <div className="relative flex-1 border-2 border-dashed rounded-xl flex flex-col items-center justify-center bg-secondary/30 overflow-hidden mb-4">
             

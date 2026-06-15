@@ -1,239 +1,3 @@
-# import cv2
-# import os
-# from datetime import datetime
-# from fastapi import FastAPI, UploadFile, File, Query, BackgroundTasks
-# from fastapi.middleware.cors import CORSMiddleware
-# from ultralytics import YOLO
-# from pydantic import BaseModel
-# from fastapi import FastAPI, HTTPException, Body
-# from database import request_password_reset
-# import easyocr
-# import uvicorn
-# import sqlite3 # Keep this only if you still use it in the background worker
-
-# # IMPORT from your new file
-# from database import init_db, verify_user, add_new_user, migrate_db, DB_PATH
-
-# app = FastAPI()
-
-# app.add_middleware(
-#     CORSMiddleware,
-#     allow_origins=["*"],
-#     allow_methods=["*"],
-#     allow_headers=["*"],
-# )
-
-# # Call the function from database.py
-# init_db()
-
-# model = YOLO("yolov8n.pt") 
-# reader = easyocr.Reader(['en'])
-
-# # --- DATA MODELS (Industry Standard) ---
-# class UserCreate(BaseModel):
-#     full_name: str
-#     username: str
-#     password: str
-#     role: str
-
-# class ResetPasswordRequest(BaseModel):
-#     username: str
-#     new_password: str
-
-# # --- NEW LOGIN ENDPOINT (FR-02) ---
-# @app.post("/login")
-# async def login(data: dict):
-#     username = data.get("username")
-#     password = data.get("password")
-    
-#     role = verify_user(username, password)
-#     if role:
-#         return {"status": "success", "role": role}
-#     else:
-#         # This is the message the "alert" in Next.js will show
-#         return {"status": "fail", "message": "Username does not exist or password incorrect"}
-
-# # --- OCR LOGIC ---
-# def run_ocr_logic(temp_path: str):
-#     conn = sqlite3.connect(DB_PATH)
-#     cursor = conn.cursor()
-    
-#     cap = cv2.VideoCapture(temp_path)
-#     while cap.isOpened():
-#         ret, frame = cap.read()
-#         if not ret: break
-#         if cap.get(cv2.CAP_PROP_POS_FRAMES) % 30 != 0: continue
-
-#         results = model(frame, conf=0.4, verbose=False)
-#         for r in results:
-#             for box in r.boxes:
-#                 x1, y1, x2, y2 = map(int, box.xyxy[0])
-#                 crop = frame[y1:y2, x1:x2]
-#                 ocr_res = reader.readtext(crop)
-#                 for (_, text, prob) in ocr_res:
-#                     clean_text = text.upper().replace(" ", "")
-#                     if len(clean_text) > 3:
-#                         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-#                         cursor.execute("INSERT INTO detections (plate_number, confidence, timestamp) VALUES (?, ?, ?)",
-#                                      (clean_text, float(prob), ts))
-#                         conn.commit()
-    
-#     cursor.execute("UPDATE system_status SET status = 'idle' WHERE id = 1")
-#     conn.commit()
-#     conn.close()
-#     cap.release()
-#     if os.path.exists(temp_path): os.remove(temp_path)
-
-# # --- REST OF YOUR ENDPOINTS ---
-# @app.post("/upload_video")
-# async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
-#     temp_path = f"temp_{file.filename}"
-#     with open(temp_path, "wb") as buffer:
-#         buffer.write(await file.read())
-    
-#     conn = sqlite3.connect(DB_PATH)
-#     cursor = conn.cursor()
-#     cursor.execute("UPDATE system_status SET status = 'processing' WHERE id = 1")
-#     conn.commit()
-#     conn.close()
-
-#     background_tasks.add_task(run_ocr_logic, temp_path)
-#     return {"status": "processing_started"}
-
-# @app.get("/admin/get_users")
-# async def get_users():
-#     try:
-#         conn = sqlite3.connect(DB_PATH)
-#         conn.row_factory = sqlite3.Row  # This enables dictionary-like access
-#         cursor = conn.cursor()
-#         cursor.execute("SELECT id, full_name, username, role, reset_requested FROM users")
-#         rows = cursor.fetchall()
-#         conn.close()
-#         return [dict(row) for row in rows]
-#     except Exception as e:
-#         raise HTTPException(status_code=500, detail=str(e))
-
-# @app.post("/admin/create_user")
-# async def create_user(payload: dict = Body(...)):
-#     full_name = payload.get("full_name")
-#     username = payload.get("username")
-#     password = payload.get("password")
-#     role = payload.get("role")
-
-#     conn = sqlite3.connect(DB_PATH)
-#     cursor = conn.cursor()
-    
-#     # Check if user exists
-#     cursor.execute("SELECT username FROM users WHERE username = ?", (username,))
-#     if cursor.fetchone():
-#         conn.close()
-#         # This was causing your NameError because HTTPException wasn't imported
-#         raise HTTPException(status_code=400, detail="Username already exists")
-
-#     try:
-#         cursor.execute(
-#             "INSERT INTO users (full_name, username, password, role) VALUES (?, ?, ?, ?)",
-#             (full_name, username, password, role)
-#         )
-#         conn.commit()
-#         return {"message": "User created successfully"}
-#     except Exception as e:
-#         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
-#     finally:
-#         conn.close()
-
-# @app.get("/admin/check_username")
-# async def check_username(username: str):
-#     conn = sqlite3.connect(DB_PATH)
-#     cursor = conn.cursor()
-#     cursor.execute("SELECT username FROM users WHERE username = ?", (username,))
-#     exists = cursor.fetchone() is not None
-#     conn.close()
-#     return {"exists": exists}
-
-# @app.get("/processing_status")
-# async def get_status():
-#     conn = sqlite3.connect(DB_PATH)
-#     cursor = conn.cursor()
-#     cursor.execute("SELECT status FROM system_status WHERE id = 1")
-#     status = cursor.fetchone()[0]
-#     conn.close()
-#     return {"status": status}
-
-# @app.get("/search_plate")
-# async def search_plate(query: str = Query(None)):
-#     conn = sqlite3.connect(DB_PATH)
-#     conn.row_factory = sqlite3.Row
-#     cursor = conn.cursor()
-#     if query:
-#         cursor.execute("SELECT * FROM detections WHERE plate_number LIKE ? ORDER BY id DESC", (f"%{query.upper()}%",))
-#     else:
-#         cursor.execute("SELECT * FROM detections ORDER BY id DESC LIMIT 50")
-#     rows = cursor.fetchall()
-#     conn.close()
-#     return [dict(row) for row in rows]
-
-# @app.get("/get_stats")
-# async def get_stats():
-#     today = datetime.now().strftime("%Y-%m-%d")
-#     conn = sqlite3.connect(DB_PATH)
-#     cursor = conn.cursor()
-#     cursor.execute("SELECT COUNT(*) FROM detections WHERE timestamp LIKE ?", (f"{today}%",))
-#     total = cursor.fetchone()[0] or 0
-#     cursor.execute("SELECT COUNT(DISTINCT plate_number) FROM detections WHERE timestamp LIKE ?", (f"{today}%",))
-#     unique = cursor.fetchone()[0] or 0
-#     conn.close()
-#     return {"vehicles_today": total, "plates_today": unique}
-
-
-# @app.post("/request_reset")
-# async def request_reset(username: str):
-#     success = request_password_reset(username)
-#     if success:
-#         return {"status": "success", "message": "Admin notified"}
-#     else:
-#         raise HTTPException(status_code=404, detail="User not found")
-    
-# @app.post("/auth/request_reset")
-# async def request_reset(username: str):
-#     success = request_password_reset(username)
-#     if success:
-#         return {"message": "Reset request logged"}
-#     else:
-#         raise HTTPException(status_code=404, detail="Username not found")
-
-# @app.post("/admin/reset_user_password")
-# async def reset_user_password(request: ResetPasswordRequest):
-#     try:
-#         conn = sqlite3.connect(DB_PATH)
-#         cursor = conn.cursor()
-        
-#         # We perform both actions in one SQL command
-#         # 1. Update the password to the new one
-#         # 2. Reset the requested flag to 0 (This turns the badge Green)
-#         cursor.execute("""
-#             UPDATE users 
-#             SET password = ?, reset_requested = 0 
-#             WHERE username = ?
-#         """, (request.new_password, request.username))
-        
-#         conn.commit()
-        
-#         if cursor.rowcount == 0:
-#             conn.close()
-#             raise HTTPException(status_code=404, detail="User not found")
-            
-#         conn.close()
-#         return {"message": "Password reset successfully and status cleared"}
-#     except Exception as e:
-#         raise HTTPException(status_code=500, detail=str(e))
-
-# if __name__ == "__main__":
-#     init_db()
-#     migrate_db()
-
-#     uvicorn.run(app, host="0.0.0.0", port=8000)
-
 import cv2
 import os
 import uuid
@@ -589,6 +353,43 @@ def get_stats():
         "plates_today": plates_identified
     }
 
+@app.get("/get_recent_plates")
+def get_recent_plates(limit: int = 10):
+    """
+    Retrieves the most recent verified license plates from the database 
+    to prepopulate the right-side live detections feed panel on frontend load.
+    """
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    
+    # Select only rows that represent fully identified license plates
+    cursor.execute(
+        "SELECT * FROM detections WHERE plate_number != 'VEHICLE_COUNTED' ORDER BY id DESC LIMIT ?", 
+        (limit,)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    
+    recent_plates = []
+    for row in rows:
+        d = dict(row)
+        # Format the fields to match the exact keys your React/Next.js frontend expects
+        recent_plates.append({
+            "id": d["id"],
+            "track_id": d["track_id"],
+            "plate": d["plate_number"],
+            "type": d["vehicle_type"],
+            "typeColor": "bg-cyan-500",  # Matches your frontend UI template color badge
+            "speed": d["speed"],
+            "confidence": int(d["confidence"]),
+            "timestamp": d["timestamp"].split(" ")[1] if " " in d["timestamp"] else d["timestamp"],
+            "timeAgo": "Saved",
+            "imageUrl": f"http://localhost:8001/static/detections/{d['image_path']}" if d.get("image_path") else None
+        })
+        
+    return recent_plates
+
 @app.get("/live_camera_feed")
 async def live_camera_feed():
     return StreamingResponse(generate_live_camera(), media_type="multipart/x-mixed-replace; boundary=frame")
@@ -614,24 +415,51 @@ async def upload_video(background_tasks: BackgroundTasks, file: UploadFile = Fil
     background_tasks.add_task(run_engine_wrapper, temp_path)
     return {"status": "processing_started"}
 
+# @app.get("/search_plate")
+# async def search_plate(query: str = Query(None)):
+#     conn = sqlite3.connect(DB_PATH)
+#     conn.row_factory = sqlite3.Row
+#     cursor = conn.cursor()
+#     if query:
+#         cursor.execute("SELECT * FROM detections WHERE plate_number LIKE ? ORDER BY id DESC", (f"%{query.upper()}%",))
+#     else:
+#         cursor.execute("SELECT * FROM detections ORDER BY id DESC LIMIT 50")
+    
+#     rows = cursor.fetchall()
+#     conn.close()
+    
+#     res = []
+#     for row in rows:
+#         d = dict(row)
+#         d["image_url"] = f"http://localhost:8001/static/detections/{d['image_path']}" if d.get("image_path") else None
+#         res.append(d)
+#     return res
+
 @app.get("/search_plate")
 async def search_plate(query: str = Query(None)):
     conn = sqlite3.connect(DB_PATH)
+    # CRITICAL FIX: Tells SQLite to return row objects that can be turned into dictionaries
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
-    if query:
-        cursor.execute("SELECT * FROM detections WHERE plate_number LIKE ? ORDER BY id DESC", (f"%{query.upper()}%",))
-    else:
-        cursor.execute("SELECT * FROM detections ORDER BY id DESC LIMIT 50")
     
+    if query:
+        cursor.execute(
+            "SELECT * FROM detections WHERE plate_number LIKE ? ORDER BY timestamp DESC",
+            (f"%{query}%",)
+        )
+    else:
+        cursor.execute("SELECT * FROM detections ORDER BY timestamp DESC")
+        
     rows = cursor.fetchall()
     conn.close()
     
     res = []
     for row in rows:
         d = dict(row)
+        # Match your static asset folder routing mapping schemas
         d["image_url"] = f"http://localhost:8001/static/detections/{d['image_path']}" if d.get("image_path") else None
         res.append(d)
+        
     return res
 
 @app.get("/processing_status")
