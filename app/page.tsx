@@ -29,7 +29,7 @@ export default function LoginPage() {
       const data = await response.json()
 
       if (data.status === "success") {
-        localStorage.setItem("userRole", data.role)
+        localStorage.setItem("userRole", data.role.toLowerCase())
         router.push("/dashboard")
       } else {
         alert(data.message)
